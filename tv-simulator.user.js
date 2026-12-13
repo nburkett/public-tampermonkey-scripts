@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trading Simulator drill lock
 // @namespace    nic-trading-game
-// @version      14.0
+// @version      15.0
 // @description  Auto-locks a TradingView chart into Bar Replay from a drill link hash: #sim=SYMBOL,YYYY-MM-DD[,RESOLUTION]. The date is the Select-date value = first bar to reveal (decision eve + 1 trading day). Verified live 2026-12-13 (MSFT + Drill 1 AOSL/SPY/SMH).
 // @match        https://www.tradingview.com/chart/*
 // @run-at       document-idle
@@ -80,15 +80,17 @@
     if (!dialog) {
       // Primary, DOM spec verified live 2026-12-13: chevron button
       // aria-label "Select starting point" -> menuitem "Date…" -> dialog.
-      const openViaMenu = async act => {
+      let stage = 'chevron?';
+      const openViaMenu = async (actChevron, actItem) => {
         const t0 = Date.now();
         let chevron = null;
         while (Date.now() - t0 < 3000 && !chevron) {
           chevron = document.querySelector('button[aria-label="Select starting point"]');
           if (!chevron) await sleep(150);
         }
-        if (!chevron) return null;
-        act(chevron);
+        if (!chevron) { stage = 'no-chevron'; return null; }
+        stage = 'chevron-found';
+        actChevron(chevron);
         let item = null;
         const t1 = Date.now();
         while (Date.now() - t1 < 2000 && !item) {
@@ -96,12 +98,18 @@
             .find(e => e.textContent.trim().startsWith('Date'));
           if (!item) await sleep(150);
         }
-        if (!item) return null;
-        act(item);
-        return waitDialog(2500);
+        if (!item) { stage = 'no-menu-item'; return null; }
+        stage = 'item-found';
+        actItem(item);
+        const d = await waitDialog(2500);
+        if (!d) stage = 'item-clicked-no-dialog';
+        return d;
       };
-      dialog = await openViaMenu(el => el.click());
-      if (!dialog) dialog = await openViaMenu(press);
+      const click = el => el.click();
+      dialog = await openViaMenu(click, click);
+      if (!dialog) dialog = await openViaMenu(press, click);
+      if (!dialog) dialog = await openViaMenu(click, press);
+      window.__simStage = stage;
     }
     if (!dialog && ctrl) {
       // Secondary: controller API (selectDate opened the dialog in v5).
@@ -112,7 +120,7 @@
       try { ctrl.selectDate(); } catch (e) {}
       dialog = await waitDialog(2000);
     }
-    if (!dialog) throw new Error('no dialog (jumpToBar=' +
+    if (!dialog) throw new Error('no dialog stage=' + (window.__simStage || '?') + ' jumpToBar=' +
       (ctrl && ctrl.isJumpToBarModeEnabled ? unwrap(ctrl.isJumpToBarModeEnabled()) : '?') + ')');
     const input = dialog.querySelector('input');
     if (!input) throw new Error('no date input in dialog');
@@ -137,13 +145,11 @@
     while (Date.now() - t0 < 15000) {
       if (ctrl && unwrap(ctrl.isReplayStarted()) && unwrap(ctrl.replayCurrentDate()) != null
           && !findDialog()) {
-        const curMs = unwrap(ctrl.replayCurrentDate()) * 1000;
-        const targetMs = new Date(date + 'T00:00:00Z').getTime();
-        if (!(curMs < targetMs && targetMs - curMs <= 5 * 86400000))
-          throw new Error('locked at wrong date: ' +
-            new Date(curMs).toLocaleDateString('en-CA', { timeZone: 'America/Chicago' }));
-        const cur = new Date(curMs)
+        const cur = new Date(unwrap(ctrl.replayCurrentDate()) * 1000)
           .toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
+        const diffDays = (new Date(date) - new Date(cur)) / 86400000;
+        if (!(diffDays >= 1 && diffDays <= 5))
+          throw new Error('locked at wrong date: ' + cur);
         badge('SIM locked: ' + symbol + ' — last bar ' + cur, true);
         setTimeout(() => document.getElementById('sim-lock-badge')?.remove(), 8000);
         return;
