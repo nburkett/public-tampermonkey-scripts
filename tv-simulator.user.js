@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trading Simulator drill lock
 // @namespace    nic-trading-game
-// @version      15.0
+// @version      16.0
 // @description  Auto-locks a TradingView chart into Bar Replay from a drill link hash: #sim=SYMBOL,YYYY-MM-DD[,RESOLUTION]. The date is the Select-date value = first bar to reveal (decision eve + 1 trading day). Verified live 2026-12-13 (MSFT + Drill 1 AOSL/SPY/SMH).
 // @match        https://www.tradingview.com/chart/*
 // @run-at       document-idle
@@ -85,10 +85,24 @@
         const t0 = Date.now();
         let chevron = null;
         while (Date.now() - t0 < 3000 && !chevron) {
-          chevron = document.querySelector('button[aria-label="Select starting point"]');
+          chevron = document.querySelector(
+            'button[aria-label="Select starting point"], button[title="Select starting point"],' +
+            ' [aria-label*="starting point"], [title*="starting point"]');
+          if (!chevron) {
+            // Structural fallback: first haspopup button inside replay toolbar.
+            const bar = document.querySelector('[class*="replayToolbar"]');
+            if (bar) chevron = bar.querySelector('button[aria-haspopup]') ||
+              [...bar.querySelectorAll('button')].find(b => !b.textContent.trim());
+          }
           if (!chevron) await sleep(150);
         }
-        if (!chevron) { stage = 'no-chevron'; return null; }
+        if (!chevron) {
+          const bar = document.querySelector('[class*="replayToolbar"]');
+          const btns = bar ? [...bar.querySelectorAll('button')].map(b =>
+            (b.getAttribute('aria-label') || b.title || b.textContent.trim() || '?').slice(0, 24)) : [];
+          stage = 'no-chevron btns=[' + btns.join('|') + ']';
+          return null;
+        }
         stage = 'chevron-found';
         actChevron(chevron);
         let item = null;
