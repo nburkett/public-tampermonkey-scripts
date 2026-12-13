@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trading Simulator drill lock
 // @namespace    nic-trading-game
-// @version      16.0
+// @version      17.0
 // @description  Auto-locks a TradingView chart into Bar Replay from a drill link hash: #sim=SYMBOL,YYYY-MM-DD[,RESOLUTION]. The date is the Select-date value = first bar to reveal (decision eve + 1 trading day). Verified live 2026-12-13 (MSFT + Drill 1 AOSL/SPY/SMH).
 // @match        https://www.tradingview.com/chart/*
 // @run-at       document-idle
@@ -76,7 +76,25 @@
       while (Date.now() - t0 < ms) { const d = findDialog(); if (d) return d; await sleep(150); }
       return null;
     };
-    let dialog = await waitDialog(4000);
+    // Primary (v17): controller selectDate(ts) — desktop MCP evidence;
+    // bypasses chevron/menu/dialog entirely if web controller honors it.
+    let dialog = null;
+    if (ctrl && typeof ctrl.selectDate === 'function') {
+      try {
+        const tsSec = Math.floor(new Date(date + 'T00:00:00Z').getTime() / 1000);
+        const r = ctrl.selectDate(tsSec);
+        if (r && typeof r.then === 'function') await Promise.race([r, sleep(4000)]);
+      } catch (e) { /* fall through to dialog paths */ }
+      const t0 = Date.now();
+      while (Date.now() - t0 < 3000) {
+        if (unwrap(ctrl.isReplayStarted()) && unwrap(ctrl.replayCurrentDate()) != null) {
+          dialog = 'api';
+          break;
+        }
+        await sleep(200);
+      }
+    }
+    if (!dialog) dialog = await waitDialog(4000);
     if (!dialog) {
       // Primary, DOM spec verified live 2026-12-13: chevron button
       // aria-label "Select starting point" -> menuitem "Date…" -> dialog.
@@ -86,7 +104,8 @@
         let chevron = null;
         while (Date.now() - t0 < 3000 && !chevron) {
           chevron = document.querySelector(
-            'button[aria-label="Select starting point"], button[title="Select starting point"],' +
+            '[data-tooltip="Select starting point"], [data-tooltip*="starting point"],' +
+            ' button[aria-label="Select starting point"], button[title="Select starting point"],' +
             ' [aria-label*="starting point"], [title*="starting point"]');
           if (!chevron) {
             // Structural fallback: first haspopup button inside replay toolbar.
@@ -136,6 +155,7 @@
     }
     if (!dialog) throw new Error('no dialog stage=' + (window.__simStage || '?') + ' jumpToBar=' +
       (ctrl && ctrl.isJumpToBarModeEnabled ? unwrap(ctrl.isJumpToBarModeEnabled()) : '?') + ')');
+    if (dialog !== 'api') {
     const input = dialog.querySelector('input');
     if (!input) throw new Error('no date input in dialog');
     input.focus();
@@ -153,6 +173,7 @@
       const submit = stillOpen.querySelector('button[data-name="submit-button"]') ||
         [...stillOpen.querySelectorAll('button')].find(b => /select|ok|apply/i.test(b.textContent));
       if (submit) { submit.click(); await sleep(1000); }
+    }
     }
 
     const t0 = Date.now();
