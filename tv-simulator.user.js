@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trading Simulator drill lock
 // @namespace    nic-trading-game
-// @version      17.0
+// @version      18.0
 // @description  Auto-locks a TradingView chart into Bar Replay from a drill link hash: #sim=SYMBOL,YYYY-MM-DD[,RESOLUTION]. The date is the Select-date value = first bar to reveal (decision eve + 1 trading day). Verified live 2026-12-13 (MSFT + Drill 1 AOSL/SPY/SMH).
 // @match        https://www.tradingview.com/chart/*
 // @run-at       document-idle
@@ -48,7 +48,7 @@
       () => window.TradingViewApi._activeChartWidgetWV.value(), 'chart widget');
     chart.setSymbol(symbol, {});
     if (resolution) chart.setResolution(resolution, {});
-    await sleep(1500);
+    await sleep(600);
 
     // _replayApi stays null on web; the controller is the real surface.
     // Replay mode must be enabled before the date dialog applies.
@@ -60,7 +60,7 @@
     if (ctrl && typeof ctrl.enableReplayMode === 'function') {
       const r = ctrl.enableReplayMode(new Date(date + 'T00:00:00Z').getTime());
       if (r && typeof r.then === 'function') await Promise.race([r, sleep(5000)]);
-      await sleep(800);
+      await sleep(200);
     }
 
     const btn = await waitFor(
@@ -83,7 +83,7 @@
       try {
         const tsSec = Math.floor(new Date(date + 'T00:00:00Z').getTime() / 1000);
         const r = ctrl.selectDate(tsSec);
-        if (r && typeof r.then === 'function') await Promise.race([r, sleep(4000)]);
+        if (r && typeof r.then === 'function') r.catch(() => {}); // poll state, don't await
       } catch (e) { /* fall through to dialog paths */ }
       const t0 = Date.now();
       while (Date.now() - t0 < 3000) {
@@ -91,10 +91,10 @@
           dialog = 'api';
           break;
         }
-        await sleep(200);
+        await sleep(100);
       }
     }
-    if (!dialog) dialog = await waitDialog(4000);
+    if (!dialog) dialog = await waitDialog(2500);
     if (!dialog) {
       // Primary, DOM spec verified live 2026-12-13: chevron button
       // aria-label "Select starting point" -> menuitem "Date…" -> dialog.
