@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trading Simulator drill lock
 // @namespace    nic-trading-game
-// @version      18.0
+// @version      19.0
 // @description  Auto-locks a TradingView chart into Bar Replay from a drill link hash: #sim=SYMBOL,YYYY-MM-DD[,RESOLUTION]. The date is the Select-date value = first bar to reveal (decision eve + 1 trading day). Verified live 2026-12-13 (MSFT + Drill 1 AOSL/SPY/SMH).
 // @match        https://www.tradingview.com/chart/*
 // @run-at       document-idle
@@ -28,7 +28,7 @@
       document.body.appendChild(el);
     }
     el.textContent = text;
-    if (!ok) { el.style.background = '#4a2417'; el.style.borderColor = '#e06c3f'; }
+    el.style.background = ok ? '#173d2a' : '#4a2417'; el.style.borderColor = ok ? '#2ea36b' : '#e06c3f';
   };
   const unwrap = v => (v && typeof v === 'object' && typeof v.value === 'function') ? v.value() : v;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -57,6 +57,7 @@
       sleep(5000).then(() => null),
     ]);
     const ctrl = ret && ret.controller;
+    window.__simCtrl = ctrl;
     if (ctrl && typeof ctrl.enableReplayMode === 'function') {
       const r = ctrl.enableReplayMode(new Date(date + 'T00:00:00Z').getTime());
       if (r && typeof r.then === 'function') await Promise.race([r, sleep(5000)]);
@@ -196,15 +197,86 @@
 
   lock().catch(e => badge('SIM lock failed: ' + e.message, false));
 
-  // Shift+Left: step back one trading day (TradingView has no native key).
-  document.addEventListener('keydown', e => {
-    if (!e.shiftKey || e.key !== 'ArrowLeft') return;
-    if (/INPUT|TEXTAREA/.test(e.target.tagName) || e.target.isContentEditable) return;
-    e.preventDefault();
-    const d = new Date(date + 'T12:00:00Z');
-    do { d.setUTCDate(d.getUTCDate() - 1); } while ([0, 6].includes(d.getUTCDay()));
+  // Step back from the CURRENT candle (v19): Shift+Left = 1 trading day;
+  // type digits + Enter = that many trading days. Esc cancels, Backspace edits.
+  // Digits are captured before TradingView sees them (its native digit+Enter
+  // is a timeframe change; on sim tabs digits mean step-back instead).
+  const HOLIDAYS = new Set(('2025-01-01 2025-01-20 2025-02-17 2025-04-18 2025-05-26 2025-06-19 2025-07-04 2025-09-01 2025-11-27 2025-12-25 ' +
+    '2026-01-01 2026-01-19 2026-02-16 2026-04-03 2026-05-25 2026-06-19 2026-07-03 2026-09-07 2026-11-26 2026-12-25 ' +
+    '2027-01-01 2027-01-18 2027-02-15 2027-03-26 2027-05-31 2027-06-18 2027-07-05 2027-09-06 2027-11-25 2027-12-24').split(' '));
+  const isTradingDay = d => ![0, 6].includes(d.getUTCDay()) && !HOLIDAYS.has(d.toISOString().slice(0, 10));
+  const minusTradingDays = (dateStr, n) => {
+    const d = new Date(dateStr + 'T12:00:00Z');
+    while (n > 0) { d.setUTCDate(d.getUTCDate() - 1); if (isTradingDay(d)) n--; }
+    return d.toISOString().slice(0, 10);
+  };
+  const chiDate = sec => new Date(sec * 1000).toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
+
+  async function stepBack(n) {
+    let ctrl = window.__simCtrl;
+    if (!ctrl) {
+      try {
+        const ret = await Promise.race([window.TradingViewApi._loadReplayController(),
+          sleep(5000).then(() => null)]);
+        ctrl = ret && ret.controller; window.__simCtrl = ctrl;
+      } catch (e) { /* handled below */ }
+    }
+    let base = null;
+    try {
+      const cur = ctrl && unwrap(ctrl.isReplayStarted()) && unwrap(ctrl.replayCurrentDate());
+      if (cur > 0) base = chiDate(cur);
+    } catch (e) { /* handled below */ }
+    if (!base) { badge('SIM step-back unavailable: replay not started', false); return; }
+    // base = last visible bar; select date = target last bar + 1 trading day.
+    const targetLast = minusTradingDays(base, n);
+    const d = new Date(targetLast + 'T12:00:00Z');
+    do { d.setUTCDate(d.getUTCDate() + 1); } while (!isTradingDay(d));
     const prev = d.toISOString().slice(0, 10);
+    // Try in-place selectDate first (preserves symbol flip/zoom); reload fallback.
+    try {
+      ctrl.selectDate(new Date(prev + 'T00:00:00Z').getTime() / 1000);
+      const t0 = Date.now();
+      while (Date.now() - t0 < 2500) {
+        const cur = unwrap(ctrl.replayCurrentDate());
+        if (cur > 0 && chiDate(cur) === targetLast) {
+          history.replaceState(null, '', '#sim=' + symbol + ',' + prev + (resolution ? ',' + resolution : ''));
+          badge('SIM locked: ' + symbol + ' — last bar ' + targetLast, true);
+          setTimeout(() => document.getElementById('sim-lock-badge')?.remove(), 4000);
+          return;
+        }
+        await sleep(200);
+      }
+    } catch (e) { /* reload fallback */ }
     location.hash = 'sim=' + symbol + ',' + prev + (resolution ? ',' + resolution : '');
     location.reload();
-  });
+  }
+
+  let buf = '', bufTimer = null;
+  const clearBuf = () => { buf = ''; clearTimeout(bufTimer); };
+  document.addEventListener('keydown', e => {
+    if (/INPUT|TEXTAREA/.test(e.target.tagName) || e.target.isContentEditable) return;
+    if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+    if (e.shiftKey && e.key === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); clearBuf(); stepBack(1); return; }
+    if (/^[0-9]$/.test(e.key)) {
+      e.preventDefault(); e.stopPropagation();
+      if (buf.length < 3) buf += e.key;
+      badge('SIM back ' + buf + ' trading day(s) — Enter to confirm, Esc to cancel', true);
+      clearTimeout(bufTimer);
+      bufTimer = setTimeout(() => { clearBuf(); document.getElementById('sim-lock-badge')?.remove(); }, 4000);
+    } else if (e.key === 'Enter' && buf) {
+      e.preventDefault(); e.stopPropagation();
+      const n = parseInt(buf, 10); clearBuf();
+      if (n > 0) stepBack(n); else document.getElementById('sim-lock-badge')?.remove();
+    } else if (e.key === 'Escape' && buf) {
+      e.preventDefault(); e.stopPropagation(); clearBuf();
+      document.getElementById('sim-lock-badge')?.remove();
+    } else if (e.key === 'Backspace' && buf) {
+      e.preventDefault(); e.stopPropagation();
+      buf = buf.slice(0, -1);
+      if (buf) badge('SIM back ' + buf + ' trading day(s) — Enter to confirm, Esc to cancel', true);
+      else { clearBuf(); document.getElementById('sim-lock-badge')?.remove(); }
+    } else if (buf) {
+      clearBuf(); document.getElementById('sim-lock-badge')?.remove();
+    }
+  }, true);
 })();
